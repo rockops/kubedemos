@@ -41,3 +41,17 @@ Check the status of the `demo` pod in `prod`:
 ```
 kubectl get pod demo -n prod
 ```{{exec}}
+
+<br>
+
+### 5. Inspect Pod IP Addresses
+
+In Kubernetes, every pod is assigned its own unique IP address (the **"single IP per pod"** principle). Even though both pods share the same name (`demo`) in different namespaces, each receives a distinct IP address.
+
+Display all pods with only their name and IP address:
+
+```
+kubectl get pods -A -o custom-columns=NAME:.metadata.name,IP:.status.podIP
+```{{exec}}
+
+Notice the `IP` column: the `demo` pod in `dev` and the `demo` pod in `prod` each have their own unique IP address.
