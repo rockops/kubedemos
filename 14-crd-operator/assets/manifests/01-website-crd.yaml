@@ -1,0 +1,52 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: websites.demo.example.com
+spec:
+  group: demo.example.com
+  names:
+    plural: websites
+    singular: website
+    kind: WebSite
+    shortNames:
+      - web
+  scope: Namespaced
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - name: Replicas
+          type: integer
+          jsonPath: .spec.replicas
+        - name: Message
+          type: string
+          jsonPath: .spec.message
+        - name: Status
+          type: string
+          jsonPath: .status.phase
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              required:
+                - message
+                - replicas
+              properties:
+                message:
+                  type: string
+                  description: HTML message served by the website
+                replicas:
+                  type: integer
+                  minimum: 1
+                  maximum: 10
+                  description: Number of NGINX replicas to run
+            status:
+              type: object
+              properties:
+                phase:
+                  type: string

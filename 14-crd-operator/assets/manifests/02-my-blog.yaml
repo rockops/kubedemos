@@ -1,0 +1,7 @@
+apiVersion: demo.example.com/v1alpha1
+kind: WebSite
+metadata:
+  name: my-blog
+spec:
+  message: "Hello from my custom Kubernetes Operator!"
+  replicas: 2

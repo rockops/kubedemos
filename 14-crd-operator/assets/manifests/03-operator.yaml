@@ -1,0 +1,205 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: website-operator
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: website-operator
+rules:
+  - apiGroups: ["demo.example.com"]
+    resources: ["websites", "websites/status"]
+    verbs: ["get", "list", "watch", "patch", "update"]
+  - apiGroups: [""]
+    resources: ["configmaps", "services"]
+    verbs: ["get", "list", "create", "patch", "update", "delete"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "create", "patch", "update", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: website-operator
+subjects:
+  - kind: ServiceAccount
+    name: website-operator
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: website-operator
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: website-operator-code
+data:
+  controller.py: |
+    import json
+    import ssl
+    import time
+    import urllib.error
+    import urllib.request
+
+    API = "https://kubernetes.default.svc"
+    SA_DIR = "/var/run/secrets/kubernetes.io/serviceaccount"
+    TOKEN = open(f"{SA_DIR}/token").read().strip()
+    NS = open(f"{SA_DIR}/namespace").read().strip()
+    SSL_CTX = ssl.create_default_context(cafile=f"{SA_DIR}/ca.crt")
+
+    def k8s(method, path, body=None, content_type="application/json"):
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(
+            f"{API}{path}",
+            data=data,
+            method=method,
+            headers={
+                "Authorization": f"Bearer {TOKEN}",
+                "Content-Type": content_type,
+                "Accept": "application/json",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, context=SSL_CTX) as resp:
+                return resp.status, json.loads(resp.read().decode())
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode()
+
+    def reconcile_website(cr):
+        name = cr["metadata"]["name"]
+        uid = cr["metadata"]["uid"]
+        message = cr["spec"]["message"]
+        replicas = int(cr["spec"]["replicas"])
+        html = f"{message}\n"
+
+        owner_ref = [{
+            "apiVersion": "demo.example.com/v1alpha1",
+            "kind": "WebSite",
+            "name": name,
+            "uid": uid,
+            "controller": True,
+            "blockOwnerDeletion": True,
+        }]
+
+        # 1. Reconcile ConfigMap (index.html)
+        cm_name = f"{name}-html"
+        code, cm = k8s("GET", f"/api/v1/namespaces/{NS}/configmaps/{cm_name}")
+        if code == 404:
+            print(f"[reconcile] Creating ConfigMap/{cm_name}")
+            k8s("POST", f"/api/v1/namespaces/{NS}/configmaps", {
+                "apiVersion": "v1",
+                "kind": "ConfigMap",
+                "metadata": {"name": cm_name, "labels": {"app": name}, "ownerReferences": owner_ref},
+                "data": {"index.html": html},
+            })
+        elif code == 200 and cm.get("data", {}).get("index.html") != html:
+            print(f"[reconcile] Updating ConfigMap/{cm_name} with new message")
+            k8s("PATCH", f"/api/v1/namespaces/{NS}/configmaps/{cm_name}",
+                {"data": {"index.html": html}},
+                content_type="application/merge-patch+json")
+
+        # 2. Reconcile Deployment (nginx:alpine)
+        code, dep = k8s("GET", f"/apis/apps/v1/namespaces/{NS}/deployments/{name}")
+        if code == 404:
+            print(f"[reconcile] Creating Deployment/{name} (replicas={replicas})")
+            k8s("POST", f"/apis/apps/v1/namespaces/{NS}/deployments", {
+                "apiVersion": "apps/v1",
+                "kind": "Deployment",
+                "metadata": {"name": name, "labels": {"app": name}, "ownerReferences": owner_ref},
+                "spec": {
+                    "replicas": replicas,
+                    "selector": {"matchLabels": {"app": name}},
+                    "template": {
+                        "metadata": {
+                            "labels": {"app": name},
+                            "annotations": {"website.demo.example.com/message": message},
+                        },
+                        "spec": {
+                            "containers": [{
+                                "name": "nginx",
+                                "image": "nginx:alpine",
+                                "imagePullPolicy": "IfNotPresent",
+                                "ports": [{"containerPort": 80}],
+                                "volumeMounts": [{"name": "html", "mountPath": "/usr/share/nginx/html"}],
+                            }],
+                            "volumes": [{"name": "html", "configMap": {"name": cm_name}}],
+                        },
+                    },
+                },
+            })
+        elif code == 200:
+            cur_replicas = dep["spec"].get("replicas")
+            cur_msg = dep["spec"]["template"]["metadata"].get("annotations", {}).get("website.demo.example.com/message")
+            if cur_replicas != replicas or cur_msg != message:
+                print(f"[reconcile] Drift/change detected on Deployment/{name}: replicas {cur_replicas}->{replicas}")
+                k8s("PATCH", f"/apis/apps/v1/namespaces/{NS}/deployments/{name}", {
+                    "spec": {
+                        "replicas": replicas,
+                        "template": {"metadata": {"annotations": {"website.demo.example.com/message": message}}},
+                    }
+                }, content_type="application/merge-patch+json")
+
+        # 3. Reconcile Service
+        code, _ = k8s("GET", f"/api/v1/namespaces/{NS}/services/{name}")
+        if code == 404:
+            print(f"[reconcile] Creating Service/{name}")
+            k8s("POST", f"/api/v1/namespaces/{NS}/services", {
+                "apiVersion": "v1",
+                "kind": "Service",
+                "metadata": {"name": name, "labels": {"app": name}, "ownerReferences": owner_ref},
+                "spec": {
+                    "selector": {"app": name},
+                    "ports": [{"port": 80, "targetPort": 80}],
+                },
+            })
+
+        # 4. Update Custom Resource status
+        if cr.get("status", {}).get("phase") != "Ready":
+            k8s("PATCH", f"/apis/demo.example.com/v1alpha1/namespaces/{NS}/websites/{name}/status",
+                {"status": {"phase": "Ready"}},
+                content_type="application/merge-patch+json")
+
+    print(f"[operator] Watching WebSite resources in namespace '{NS}'...")
+    while True:
+        try:
+            code, res = k8s("GET", f"/apis/demo.example.com/v1alpha1/namespaces/{NS}/websites")
+            if code == 200:
+                for cr in res.get("items", []):
+                    reconcile_website(cr)
+            else:
+                print(f"[operator] Failed to list WebSites (HTTP {code}): {res}")
+        except Exception as exc:
+            print(f"[operator] Error in reconcile loop: {exc}")
+        time.sleep(3)
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: website-operator
+  labels:
+    app: website-operator
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: website-operator
+  template:
+    metadata:
+      labels:
+        app: website-operator
+    spec:
+      serviceAccountName: website-operator
+      containers:
+        - name: operator
+          image: python:alpine
+          imagePullPolicy: IfNotPresent
+          command: ["python3", "-u", "/app/controller.py"]
+          volumeMounts:
+            - name: code
+              mountPath: /app
+              readOnly: true
+      volumes:
+        - name: code
+          configMap:
+            name: website-operator-code
