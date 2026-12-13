@@ -1,0 +1,86 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: remote-api
+  labels:
+    app: remote-api
+    role: backend
+spec:
+  containers:
+    - name: api
+      image: nginx:alpine
+      imagePullPolicy: IfNotPresent
+      command:
+        - /bin/sh
+        - -c
+        - |
+          echo "Hello from remote-api backend (pod: $(hostname))!" > /usr/share/nginx/html/index.html
+          exec nginx -g 'daemon off;'
+      ports:
+        - containerPort: 80
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: remote-api
+  labels:
+    app: remote-api
+spec:
+  selector:
+    app: remote-api
+  ports:
+    - port: 80
+      targetPort: 80
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ambassador-nginx-conf
+data:
+  default.conf: |
+    server {
+        listen 8080;
+
+        location / {
+            proxy_pass http://remote-api:80;
+            proxy_set_header Host $host;
+            proxy_set_header X-Forwarded-By "ambassador-proxy";
+        }
+    }
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: ambassador-app
+  labels:
+    app: ambassador-app
+    pattern: ambassador
+spec:
+  containers:
+    - name: app
+      image: busybox:1.36
+      imagePullPolicy: IfNotPresent
+      command:
+        - /bin/sh
+        - -c
+        - |
+          while true; do
+            echo "[app] Calling http://localhost:8080 ..."
+            wget -qO- http://localhost:8080 || echo "[app] Waiting for ambassador proxy..."
+            sleep 5
+          done
+
+    - name: proxy
+      image: nginx:alpine
+      imagePullPolicy: IfNotPresent
+      ports:
+        - containerPort: 8080
+      volumeMounts:
+        - name: nginx-conf
+          mountPath: /etc/nginx/conf.d
+          readOnly: true
+
+  volumes:
+    - name: nginx-conf
+      configMap:
+        name: ambassador-nginx-conf
