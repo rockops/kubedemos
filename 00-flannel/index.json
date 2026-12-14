@@ -1,13 +1,13 @@
 {
-  "title": "Alpine node",
-  "description": "Deploy an Alpine node and test",
+  "title": "Kubernetes Flannel",
+  "description": "Deploy an k8s cluster using Flannel as the CNI and test it",
   "details": {
     "intro": {
       "text": "intro.md"
     },
     "steps": [
       {
-        "title": "Inspect & Test the k3d Cluster",
+        "title": "Inspect & Test the k8s Cluster",
         "text": "step1.md"
       }
     ],
